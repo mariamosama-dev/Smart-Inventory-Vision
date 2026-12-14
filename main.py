@@ -1,68 +1,97 @@
-from fastapi import FastAPI, HTTPException, status
+from fastapi import FastAPI, HTTPException, status, Depends
 from pydantic import BaseModel
-from typing import List, Optional
+from sqlalchemy import create_engine, Column, Integer, String, Float
+from sqlalchemy.orm import declarative_base, sessionmaker, Session
+from typing import List
+import os
+import logging
+from dotenv import load_dotenv
+
+# تحميل المتغيرات من ملف .env
+load_dotenv()
+
+# إعداد الـ Logging
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+# --- 1. Database Setup ---
+# غيرنا السطر ده عشان يقرأ من الـ .env
+SQLALCHEMY_DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./inventory.db")
+engine = create_engine(SQLALCHEMY_DATABASE_URL, connect_args={"check_same_thread": False})
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+Base = declarative_base()
+
+# --- 2. SQLAlchemy Model (The Table) ---
+class DBProduct(Base):
+    __tablename__ = "products"
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String, index=True)
+    price = Column(Float)
+    quantity = Column(Integer)
+
+Base.metadata.create_all(bind=engine) # بيعمل الجدول لو مش موجود
 
 app = FastAPI(title="Smart Inventory Vision API")
 
-# --- Mock Database ---
-inventory_db = []
-product_id_counter = 1
-
-# --- Pydantic Models (عشان الـ Validation) ---
-class ProductBase(BaseModel):
+# --- 3. Pydantic Models ---
+class ProductCreate(BaseModel):
     name: str
     price: float
     quantity: int
 
-class ProductCreate(ProductBase):
-    pass
+class ProductResponse(ProductCreate):
+    id: int
 
-class ProductResponse(ProductBase):
-    product_id: int
+# Dependency عشان نفتح ونقفل الداتابيز مع كل Request
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
 
-# --- 1. Create a Product ---
+# --- 4. CRUD Endpoints with DB ---
+
 @app.post("/products", response_model=ProductResponse, status_code=status.HTTP_201_CREATED)
-def create_product(product: ProductCreate):
-    global product_id_counter
-    new_product = {
-        "product_id": product_id_counter,
-        "name": product.name,
-        "price": product.price,
-        "quantity": product.quantity
-    }
-    inventory_db.append(new_product)
-    product_id_counter += 1
-    return new_product
+def create_product(product: ProductCreate, db: Session = Depends(get_db)):
+    # ضفنا السطر ده عشان الـ Logging
+    logger.info(f"Creating new product: {product.name}")
+    
+    db_product = DBProduct(name=product.name, price=product.price, quantity=product.quantity)
+    db.add(db_product)
+    db.commit()
+    db.refresh(db_product)
+    return db_product
 
-# --- 2. Read all products ---
 @app.get("/products", response_model=List[ProductResponse])
-def get_products():
-    return inventory_db
+def get_products(db: Session = Depends(get_db)):
+    logger.info("Fetching all products")
+    return db.query(DBProduct).all()
 
-# --- 3. Read a specific product ---
 @app.get("/products/{product_id}", response_model=ProductResponse)
-def get_product(product_id: int):
-    for product in inventory_db:
-        if product["product_id"] == product_id:
-            return product
-    raise HTTPException(status_code=404, detail="Product not found")
+def get_product(product_id: int, db: Session = Depends(get_db)):
+    product = db.query(DBProduct).filter(DBProduct.id == product_id).first()
+    if not product:
+        raise HTTPException(status_code=404, detail="Product not found")
+    return product
 
-# --- 4. Update a product ---
 @app.put("/products/{product_id}", response_model=ProductResponse)
-def update_product(product_id: int, updated_product: ProductCreate):
-    for product in inventory_db:
-        if product["product_id"] == product_id:
-            product["name"] = updated_product.name
-            product["price"] = updated_product.price
-            product["quantity"] = updated_product.quantity
-            return product
-    raise HTTPException(status_code=404, detail="Product not found")
+def update_product(product_id: int, updated_product: ProductCreate, db: Session = Depends(get_db)):
+    product = db.query(DBProduct).filter(DBProduct.id == product_id).first()
+    if not product:
+        raise HTTPException(status_code=404, detail="Product not found")
+    product.name = updated_product.name
+    product.price = updated_product.price
+    product.quantity = updated_product.quantity
+    db.commit()
+    db.refresh(product)
+    return product
 
-# --- 5. Delete a product ---
 @app.delete("/products/{product_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_product(product_id: int):
-    for index, product in enumerate(inventory_db):
-        if product["product_id"] == product_id:
-            inventory_db.pop(index)
-            return
-    raise HTTPException(status_code=404, detail="Product not found")
+def delete_product(product_id: int, db: Session = Depends(get_db)):
+    product = db.query(DBProduct).filter(DBProduct.id == product_id).first()
+    if not product:
+        raise HTTPException(status_code=404, detail="Product not found")
+    db.delete(product)
+    db.commit()
+    return
