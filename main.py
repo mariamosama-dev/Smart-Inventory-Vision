@@ -95,3 +95,21 @@ def delete_product(product_id: int, db: Session = Depends(get_db)):
     db.delete(product)
     db.commit()
     return
+class VisionScan(BaseModel):
+    product_name: str
+    quantity: int
+    confidence: float
+
+
+@app.post("/vision/scan", status_code=status.HTTP_201_CREATED)
+def vision_scan(scan: VisionScan, db: Session = Depends(get_db)):
+    logger.info(f"Vision scan: {scan.product_name} x{scan.quantity} (conf: {scan.confidence})")
+    product = db.query(DBProduct).filter(DBProduct.name == scan.product_name).first()
+    if not product:
+        raise HTTPException(status_code=404, detail=f"Product '{scan.product_name}' not found")
+    if product.quantity < scan.quantity:
+        raise HTTPException(status_code=400, detail="Not enough stock")
+    product.quantity -= scan.quantity
+    db.commit()
+    db.refresh(product)
+    return {"message": f"Updated {product.name}", "remaining_quantity": product.quantity}
