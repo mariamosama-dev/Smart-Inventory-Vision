@@ -15,7 +15,6 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 # --- 1. Database Setup ---
-# غيرنا السطر ده عشان يقرأ من الـ .env
 SQLALCHEMY_DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./inventory.db")
 engine = create_engine(SQLALCHEMY_DATABASE_URL, connect_args={"check_same_thread": False})
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
@@ -29,7 +28,7 @@ class DBProduct(Base):
     price = Column(Float)
     quantity = Column(Integer)
 
-Base.metadata.create_all(bind=engine) # بيعمل الجدول لو مش موجود
+Base.metadata.create_all(bind=engine)
 
 app = FastAPI(title="Smart Inventory Vision API")
 
@@ -42,6 +41,11 @@ class ProductCreate(BaseModel):
 class ProductResponse(ProductCreate):
     id: int
 
+class VisionScan(BaseModel):
+    product_name: str
+    quantity: int
+    confidence: float
+
 # Dependency عشان نفتح ونقفل الداتابيز مع كل Request
 def get_db():
     db = SessionLocal()
@@ -53,10 +57,8 @@ def get_db():
 # --- 4. CRUD Endpoints with DB ---
 
 @app.post("/products", response_model=ProductResponse, status_code=status.HTTP_201_CREATED)
-def create_product(product: ProductCreate, db: Session = Depends(get_db)):
-    # ضفنا السطر ده عشان الـ Logging
+async def create_product(product: ProductCreate, db: Session = Depends(get_db)):
     logger.info(f"Creating new product: {product.name}")
-    
     db_product = DBProduct(name=product.name, price=product.price, quantity=product.quantity)
     db.add(db_product)
     db.commit()
@@ -64,52 +66,58 @@ def create_product(product: ProductCreate, db: Session = Depends(get_db)):
     return db_product
 
 @app.get("/products", response_model=List[ProductResponse])
-def get_products(db: Session = Depends(get_db)):
+async def get_products(db: Session = Depends(get_db)):
     logger.info("Fetching all products")
     return db.query(DBProduct).all()
 
 @app.get("/products/{product_id}", response_model=ProductResponse)
-def get_product(product_id: int, db: Session = Depends(get_db)):
+async def get_product(product_id: int, db: Session = Depends(get_db)):
+    logger.info(f"Fetching product with id: {product_id}")
     product = db.query(DBProduct).filter(DBProduct.id == product_id).first()
     if not product:
+        logger.warning(f"Product {product_id} not found")
         raise HTTPException(status_code=404, detail="Product not found")
     return product
 
 @app.put("/products/{product_id}", response_model=ProductResponse)
-def update_product(product_id: int, updated_product: ProductCreate, db: Session = Depends(get_db)):
+async def update_product(product_id: int, updated_product: ProductCreate, db: Session = Depends(get_db)):
+    logger.info(f"Updating product with id: {product_id}")
     product = db.query(DBProduct).filter(DBProduct.id == product_id).first()
     if not product:
+        logger.warning(f"Product {product_id} not found for update")
         raise HTTPException(status_code=404, detail="Product not found")
     product.name = updated_product.name
     product.price = updated_product.price
     product.quantity = updated_product.quantity
     db.commit()
     db.refresh(product)
+    logger.info(f"Product {product_id} updated successfully")
     return product
 
 @app.delete("/products/{product_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_product(product_id: int, db: Session = Depends(get_db)):
+async def delete_product(product_id: int, db: Session = Depends(get_db)):
+    logger.info(f"Attempting to delete product with id: {product_id}")
     product = db.query(DBProduct).filter(DBProduct.id == product_id).first()
     if not product:
+        logger.warning(f"Product {product_id} not found")
         raise HTTPException(status_code=404, detail="Product not found")
     db.delete(product)
     db.commit()
+    logger.info(f"Product {product_id} deleted successfully")
     return
-class VisionScan(BaseModel):
-    product_name: str
-    quantity: int
-    confidence: float
-
 
 @app.post("/vision/scan", status_code=status.HTTP_201_CREATED)
-def vision_scan(scan: VisionScan, db: Session = Depends(get_db)):
+async def vision_scan(scan: VisionScan, db: Session = Depends(get_db)):
     logger.info(f"Vision scan: {scan.product_name} x{scan.quantity} (conf: {scan.confidence})")
     product = db.query(DBProduct).filter(DBProduct.name == scan.product_name).first()
     if not product:
+        logger.warning(f"Product '{scan.product_name}' not found in inventory")
         raise HTTPException(status_code=404, detail=f"Product '{scan.product_name}' not found")
     if product.quantity < scan.quantity:
+        logger.warning(f"Not enough stock for {scan.product_name}")
         raise HTTPException(status_code=400, detail="Not enough stock")
     product.quantity -= scan.quantity
     db.commit()
     db.refresh(product)
+    logger.info(f"Updated {product.name}, remaining quantity: {product.quantity}")
     return {"message": f"Updated {product.name}", "remaining_quantity": product.quantity}
