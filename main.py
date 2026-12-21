@@ -41,7 +41,7 @@ app = FastAPI(
 # --- CORS Middleware ---
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # في الشغل الحقيقي، حددي الدومينات المسموحة
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -61,7 +61,11 @@ class VisionScan(BaseModel):
     quantity: int
     confidence: float
 
-# Dependency عشان نفتح ونقفل الداتابيز مع كل Request
+class StockAdjustment(BaseModel):
+    delta: int
+    reason: str
+
+# --- Dependency: Database Session ---
 def get_db():
     db = SessionLocal()
     try:
@@ -151,6 +155,29 @@ async def delete_product(product_id: int, db: Session = Depends(get_db)):
     db.commit()
     logger.info(f"Product {product_id} deleted successfully")
     return
+
+@app.post(
+    "/products/{product_id}/adjust",
+    response_model=ProductResponse,
+    tags=["Products"],
+    summary="Adjust stock quantity",
+    description="Adjusts the stock quantity of a product by a positive or negative delta and logs the reason.",
+)
+async def adjust_stock(product_id: int, adjustment: StockAdjustment, db: Session = Depends(get_db)):
+    logger.info(f"Adjusting stock for product {product_id} by {adjustment.delta} (reason: {adjustment.reason})")
+    product = db.query(DBProduct).filter(DBProduct.id == product_id).first()
+    if not product:
+        logger.warning(f"Product {product_id} not found for adjustment")
+        raise HTTPException(status_code=404, detail="Product not found")
+    new_quantity = product.quantity + adjustment.delta
+    if new_quantity < 0:
+        logger.warning(f"Adjustment would result in negative stock for {product_id}")
+        raise HTTPException(status_code=400, detail="Stock cannot be negative")
+    product.quantity = new_quantity
+    db.commit()
+    db.refresh(product)
+    logger.info(f"Stock adjusted for product {product_id}. New quantity: {product.quantity}")
+    return product
 
 @app.post(
     "/vision/scan",
