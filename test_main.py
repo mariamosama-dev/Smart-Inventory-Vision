@@ -37,3 +37,25 @@ def test_get_product_not_found():
     response = client.get("/products/999")
     assert response.status_code == 404
     assert response.json()["detail"] == "Product not found"
+def test_adjust_stock_success():
+    # Add a product
+    create_resp = client.post("/products", json={"name": "Adjustable Item", "price": 10.0, "quantity": 10})
+    product_id = create_resp.json()["id"]
+
+    # Adjust +5
+    resp = client.post(f"/products/{product_id}/adjust", json={"delta": 5, "reason": "restock"})
+    assert resp.status_code == 200
+    assert resp.json()["quantity"] == 15
+
+    # Adjust -3
+    resp = client.post(f"/products/{product_id}/adjust", json={"delta": -3, "reason": "damage"})
+    assert resp.status_code == 200
+    assert resp.json()["quantity"] == 12
+
+    # Adjust too much (negative)
+    resp = client.post(f"/products/{product_id}/adjust", json={"delta": -50, "reason": "invalid"})
+    assert resp.status_code == 400
+
+def test_adjust_stock_not_found():
+    resp = client.post("/products/9999/adjust", json={"delta": 5, "reason": "restock"})
+    assert resp.status_code == 404    
