@@ -22,7 +22,7 @@ import requests
 from ultralytics import YOLO
 
 DEFAULT_API_URL = os.environ.get("VISION_API_URL", "http://localhost:8000/vision/scan")
-DEFAULT_MODEL = "yolov8n.pt"
+DEFAULT_MODEL = "best.pt"
 DEFAULT_CONF = 0.5
 DEFAULT_DEBOUNCE_S = 5.0
 API_TIMEOUT_S = 3.0
